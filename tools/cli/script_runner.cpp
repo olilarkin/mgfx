@@ -28,7 +28,9 @@
 #include <algorithm>
 
 #ifdef MGFX_CLI_SINGLE
+#include "live.h"
 #include "p5_adapters.h"
+#include "project.h"
 #include "raster.h"
 #include "typescript.h"
 #include "diagnostics.h"
@@ -140,6 +142,8 @@ int main(int argc, char* argv[]) {
     std::string title;
 #ifdef MGFX_CLI_SINGLE
     mgfx_cli::Preset preset;
+    bool live = false;
+    args.addFlag("live", '\0', "Reload edits with parameter values and mgfx.state() data", &live);
     args.addString("params", '\0', "Apply JSON sketch parameters", &preset.input);
     args.addString("save-params", '\0', "Save final sketch parameters", &preset.output);
     std::string backend = "gpu", events;
@@ -156,7 +160,7 @@ int main(int argc, char* argv[]) {
     bool p5Mode = false;
     bool p5Sound = false;
     args.addFlag("p5-sound", '\0', "Run a p5.js sketch with p5.sound (requires LabSound)", &p5Sound);
-    args.addFlag("p5", '\0', "Run a p5.js 1.x sketch (requires p5.min.js)", &p5Mode);
+    args.addFlag("p5", '\0', "Run a p5.js sketch (requires p5.min.js)", &p5Mode);
     bool noHighDPI = false;
     args.addFlag("no-hidpi", '\0', "Use physical pixel dimensions for reproducible captures", &noHighDPI);
 
@@ -226,6 +230,7 @@ int main(int argc, char* argv[]) {
     }
     if (backend == "raster")
         return mgfx_cli::runRaster(scriptPath, args, runOptions, events, preset);
+    if (live) watch = true;
     if (backend != "gpu" || args.wasProvided("events")) {
         mgfx_cli::report("usage", "Expected --backend gpu or --backend raster. --events requires raster.");
         return 1;
@@ -266,9 +271,22 @@ int main(int argc, char* argv[]) {
     auto* window = ctx->windows()[0];
 
     // Create JavaScript context, resource manager, and widget context
-    std::unique_ptr<mgfx::JsContext> jsCtx;
+#ifdef MGFX_CLI_SINGLE
+    mgfx_cli::LiveReload reload;
+    mgfx_cli::Sketch sketch;
+    auto& [resources, widgetContext, jsCtx, scriptFailed] = sketch;
+    bool manualReload = false;
+    auto finishReload = [&] {
+        if (!reload.pending()) return;
+        const bool accepted = !scriptFailed;
+        reload.finish(sketch);
+        if (accepted) std::cout << "Reloaded: " << currentScriptPath << std::endl;
+    };
+#else
     std::unique_ptr<mgfx::ResourceManager> resources;
     std::unique_ptr<mgfx::WidgetContext> widgetContext;
+    std::unique_ptr<mgfx::JsContext> jsCtx;
+#endif
     js_canvas::WidgetInput widgetInput;  // Outlives reloads, like the keys held down
 
     // Resolve the stable scripts root adjacent to the executable
@@ -302,7 +320,7 @@ int main(int argc, char* argv[]) {
             library = scriptsDir / "p5" / "p5.min.js";
         if (!std::filesystem::exists(library)) {
             mgfx::log::diagnostic("error", "input",
-                std::string("Install p5.js 1.x beside the sketch or run python3 examples/p5_js/p5.py ") + argv[0]);
+                std::string("Install p5.min.js beside the sketch or run python3 examples/p5_js/p5.py ") + argv[0]);
             return false;
         }
         auto execute = [&](const std::filesystem::path& file, const char* prefix, const char* suffix) {
@@ -332,21 +350,24 @@ int main(int argc, char* argv[]) {
 #endif
         };
         return adapter("host.js") &&
-               execute(library, "(function(window, self){\n", "\n}).call(globalThis, globalThis, globalThis);") &&
+               // The 1.x UMD build assigns window.p5. The 2.x IIFE declares
+               // a wrapper-local var p5, which must survive script evaluation.
+               execute(library, "(function(window, self, Intl){\n",
+                       "\nif (typeof p5 === 'function') window.p5 = p5;"
+                       "\n}).call(globalThis, globalThis, globalThis, __p5Intl);") &&
                (!withSound || adapter("sound.js")) &&
                (!withSound || execute(addon, "(function(window, self){\n", "\n}).call(globalThis, globalThis, globalThis);")) &&
                execute(path, "__installP5Resize();\n(function(window, self){\n", "\n__startP5(name => eval(name)); }).call(globalThis, globalThis, globalThis);");
     };
-
-#ifdef MGFX_CLI_SINGLE
-    bool scriptFailed = false;
-#endif
 
     // Helper to load a script
     auto loadScript = [&](const std::filesystem::path& path, ScriptMode mode) {
         auto absolutePath = std::filesystem::absolute(path);
         auto basePath = absolutePath.parent_path();
 
+#ifdef MGFX_CLI_SINGLE
+        if (live && jsCtx && !reload.begin(sketch, *window)) return false;
+#endif
         // Reset window state before destroying old context
         window->setAspectRatio(0, 0);
 
@@ -385,13 +406,34 @@ int main(int argc, char* argv[]) {
         }
 
         // Load the module
-        const bool loaded = mode == ScriptMode::Module
 #ifdef MGFX_CLI_SINGLE
-            ? preset.prepare(*jsCtx) && mgfx_cli::loadSketch(*jsCtx, absolutePath) && preset.check(*jsCtx)
+        bool loaded = false;
+        try {
+            const bool restoring = reload.pending();
+            if (mode == ScriptMode::Module) {
+                loaded = (restoring ? reload.restore(*jsCtx) : preset.prepare(*jsCtx)) &&
+                         mgfx_cli::loadSketch(*jsCtx, absolutePath) &&
+                         (restoring || preset.check(*jsCtx));
+            } else {
+                loaded = (!restoring || reload.restore(*jsCtx)) &&
+                         loadP5(absolutePath, mode == ScriptMode::P5Sound);
+            }
+        } catch (const ModuleError& e) {
+            mgfx_cli::report("compile", e.what(), path.string(), 0, 0, e.stack);
+        } catch (const std::exception& e) {
+            mgfx_cli::report("runtime", e.what(), path.string());
+        }
+        if (watch) reload.observe(absolutePath, live ? jsCtx.get() : nullptr);
+        if (!loaded) scriptFailed = true;
+        if (live && scriptFailed) {
+            reload.finish(sketch);
+            return false;
+        }
 #else
+        const bool loaded = mode == ScriptMode::Module
             ? jsCtx->loadModule(absolutePath.filename().string())
-#endif
             : loadP5(absolutePath, mode == ScriptMode::P5Sound);
+#endif
         if (!loaded) {
             if (!mgfx::log::diagnosticSink) std::cerr << "Failed to load: " << path << "\n";
             jsCtx.reset();
@@ -404,8 +446,11 @@ int main(int argc, char* argv[]) {
         currentMode = mode;
         currentScriptPath = absolutePath;
         launcherMode = false;
+#ifdef MGFX_CLI_SINGLE
+        if (reload.pending()) return true;  // Confirm only after the first frame.
+#endif
         std::cout << "Loaded: " << path << "\n";
-        std::cout << "Press Ctrl+R (or Cmd+R on Mac) to reload the script.\n";
+        std::cout << "Press Ctrl+R (or Cmd+R on Mac) to reload the script." << std::endl;
         return true;
     };
 
@@ -665,6 +710,12 @@ int main(int argc, char* argv[]) {
         bool hasCtrlOrCmd = !!(event.key.mod & mgfx::KeyMod::Ctrl) || !!(event.key.mod & mgfx::KeyMod::Gui);
         if (event.type == mgfx::Event::Type::KeyDown && event.key.keycode == 'r' && hasCtrlOrCmd) {
             if (!currentScriptPath.empty()) {
+#ifdef MGFX_CLI_SINGLE
+                if (live) {
+                    manualReload = true;
+                    return;
+                }
+#endif
                 std::cout << "Reloading JavaScript...\n";
                 if (loadScript(currentScriptPath, currentMode)) {
                     std::cout << "Reload successful.\n";
@@ -675,20 +726,23 @@ int main(int argc, char* argv[]) {
 
     // Track animation time
     static auto startTime = std::chrono::steady_clock::now();
+#ifdef MGFX_CLI_SINGLE
     auto nextCheck = startTime;
-    std::filesystem::file_time_type modified;
-    if (watch) modified = std::filesystem::last_write_time(currentScriptPath);
+#endif
     // Set up Skia Canvas rendering callback
     window->setSkiaRenderCallback([&](SkCanvas* skCanvas) {
-        if (watch && std::chrono::steady_clock::now() >= nextCheck) {
+#ifdef MGFX_CLI_SINGLE
+        if (reload.pending()) {
+            // Retire a context between frames, after the overlay and UI callbacks.
+            ctx->postUpdate(finishReload);
+        } else if (watch && (manualReload || std::chrono::steady_clock::now() >= nextCheck)) {
             nextCheck = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-            std::error_code ec;
-            auto stamp = std::filesystem::last_write_time(currentScriptPath, ec);
-            if (!ec && stamp != modified) {
-                modified = stamp;
+            if (reload.changed() || manualReload) {
+                manualReload = false;
                 ctx->postUpdate([&] { loadScript(currentScriptPath, currentMode); });
             }
         }
+#endif
         // Launcher mode: show drop UI
         if (launcherMode) {
             if (cli) return;
@@ -781,6 +835,7 @@ int main(int argc, char* argv[]) {
     ctx->run(runOptions);
     args.stopTracing();
 #ifdef MGFX_CLI_SINGLE
+    finishReload();
     if (scriptFailed && mgfx_cli::jsonDiagnostics()) return 1;
     if (jsCtx && !preset.save(*jsCtx)) return 1;
 #endif

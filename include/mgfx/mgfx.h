@@ -12,6 +12,7 @@
 #include "mgfx_window.h"
 #include "mgfx_context.h"
 #include "mgfx_gamepad.h"
+#include "mgfx_motion.h"
 #include "mgfx_beat_clock.h"
 
 #include "mgfx_graphite.h"
@@ -21,6 +22,7 @@
 #include "mgfx_fonts.h"
 #include "mgfx_textinput.h"
 #include "mgfx_offscreen3d.h"
+#include "mgfx_gaussian_splat.h"
 #ifdef __APPLE__
 #include "mgfx_iosurface_texture.h"
 #endif

@@ -1,5 +1,11 @@
 // Compile only. Each @ts-expect-error must trigger an error in strict mode.
 const rate = mgfx.param("rate", { default: 2, min: 1, max: 4 });
+const simulation = mgfx.state("simulation", () => ({ positions: new Float32Array(10) }));
+simulation.positions[0] = rate.value;
+// @ts-expect-error the return type is inferred from the initializer
+simulation.positions = "bad";
+// @ts-expect-error state needs a lazy initializer
+mgfx.state("simulation", {});
 mgfx.params.apply({rate: rate.value});
 // @ts-expect-error numeric parameters require numbers
 rate.value = "bad";
@@ -35,6 +41,14 @@ canvas.removeEventListener("keydown", handle);
 canvas.addEventListener("wheel", event => ctx.rotate(event.deltaY / 100));
 window.addEventListener("gamepadbuttondown", event => event.gamepad?.setLED(0, 0, 255));
 navigator.attachVirtualGamepad()?.setAxis("leftx", 0.5);
+window.addEventListener("devicemotion", event => {
+    // @ts-expect-error The values are null without a sensor.
+    event.accelerationIncludingGravity.x;
+    ctx.translate(event.accelerationIncludingGravity?.x ?? 0, 0);
+});
+window.ondeviceorientation = event => ctx.rotate(event.gamma ?? 0);
+window.dispatchEvent(new DeviceMotionEvent("devicemotion", { accelerationIncludingGravity: { x: 1, y: 0, z: 9 } }));
+DeviceMotionEvent.requestPermission().then(result => result === "granted");
 const knob = mgfx.root.createKnob({ x: 10, y: 10, paramIndex: 2 });
 knob.onValueChange = (value, widget) => {
     widget.name = value.toFixed(2);
@@ -66,12 +80,34 @@ async function optionalFeatures() {
         }
     }
     if (navigator.gpu) {
-        const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+        const adapter = await navigator.gpu.requestAdapter({featureLevel: "compatibility"});
+        const device = await adapter.requestDevice({requiredFeatures: adapter.features});
+        const module = device.createShaderModule({code: ""});
+        device.createRenderPipeline({
+            vertex: {module},
+            fragment: {module, targets: [null, {format: "rgba8unorm", writeMask: GPUColorWrite.RED}]}
+        });
+        const diagnostics = await module.getCompilationInfo();
+        for (const message of diagnostics.messages) {
+            const severity: GPUCompilationMessageType = message.type;
+            console.log(severity, message.message, message.lineNum, message.linePos, message.offset, message.length);
+        }
+        device.pushErrorScope("validation");
+        // @ts-expect-error Unsupported error filter.
+        device.pushErrorScope("warning");
         const target = createOffscreen3DTexture(256, 256);
         if (target) ctx.drawImage(target, 0, 0);
         const encoder = device.createCommandEncoder();
         target?.beginRenderPass(encoder)?.end();
+        const volume = device.createTexture({
+            size: [4, 4, 3], dimension: "3d", format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT
+        });
+        if (volume) encoder.beginRenderPass({colorAttachments: [
+            {view: volume.createView(), depthSlice: 0, loadOp: "clear", storeOp: "store"}
+        ]}).end();
         device.queue.submit([encoder.finish()]);
+        const error = await device.popErrorScope();
+        if (error instanceof GPUValidationError) console.log(error.message);
     }
     if (typeof AudioContext !== "undefined") {
         const audio = new AudioContext();

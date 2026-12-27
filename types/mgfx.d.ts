@@ -56,6 +56,8 @@ declare namespace MGFX {
         gamepadbuttondown: PadButton;
         gamepadbuttonup: PadButton;
         gamepadaxismove: PadEvent & { axis: number; name: string; value: number };
+        devicemotion: DeviceMotionEvent;
+        deviceorientation: DeviceOrientationEvent;
     }
     type Event<K extends keyof Events> = Events[K] & {
         type: K;
@@ -66,6 +68,8 @@ declare namespace MGFX {
     interface EventTarget {
         addEventListener<K extends keyof Events>(type: K, callback: Listener<K>): string;
         removeEventListener<K extends keyof Events>(type: K, callback: Listener<K> | string): void;
+        /** Calls the listeners for event.type, for example to simulate a sensor. */
+        dispatchEvent(event: { type: string }): boolean;
     }
     interface Canvas extends EventTarget, Readonly<Size> {
         /** Use ctx for portable Canvas2D drawing. */
@@ -83,6 +87,11 @@ declare namespace MGFX {
         setCursor: typeof setCursor;
         requestAnimationFrame: typeof requestAnimationFrame;
         cancelAnimationFrame: typeof cancelAnimationFrame;
+        ondevicemotion: ((event: DeviceMotionEvent) => void) | null;
+        ondeviceorientation: ((event: DeviceOrientationEvent) => void) | null;
+        DeviceMotionEvent: typeof DeviceMotionEvent;
+        DeviceOrientationEvent: typeof DeviceOrientationEvent;
+        screen: typeof screen;
     }
     type Repetition = "repeat" | "repeat-x" | "repeat-y" | "no-repeat";
     type LineCap = "butt" | "round" | "square";
@@ -463,6 +472,9 @@ declare const mgfx: {
     /** Optional JSON-serializable state for stdio inspection. */
     inspect?: () => unknown;
     param(name: string, options: { default: number; min?: number; max?: number }): MgfxParameter;
+    /** Initialise once per key. With mgfx run --live, plain data and typed arrays
+     * survive reloads. Change the key to start with a new data layout. */
+    state<T>(name: string, init: () => T): T;
     readonly params: {
         visible: boolean;
         list(): (MgfxParameterSpec & { value: number })[];
@@ -644,6 +656,45 @@ declare const imgui: {
     beginTooltip(): boolean;
     endTooltip(): void;
     setTooltip(text: string): void;
+}
+
+declare const screen: {
+    /** Degrees that the picture is turned on a phone or tablet: 0, 90, 180 or 270. Always 0 on a laptop. */
+    readonly orientation: { readonly angle: number };
+};
+
+/** Motion sensors of the device itself. One event with null values means there is no sensor. */
+declare class DeviceMotionEvent {
+    constructor(type: string, init?: {
+        acceleration?: Partial<DeviceMotionVector>;
+        accelerationIncludingGravity?: Partial<DeviceMotionVector>;
+        rotationRate?: Partial<DeviceMotionRate>;
+        interval?: number;
+    });
+    readonly type: string;
+    /** Metres per second squared, without gravity. */
+    readonly acceleration: DeviceMotionVector | null;
+    /** x right, y up the screen (on a laptop towards the hinge), z out of it: 9.8 on z when flat. */
+    readonly accelerationIncludingGravity: DeviceMotionVector | null;
+    /** Degrees per second around x (alpha), y (beta) and z (gamma). */
+    readonly rotationRate: DeviceMotionRate | null;
+    /** Milliseconds between two readings. */
+    readonly interval: number;
+    static requestPermission(): Promise<"granted" | "denied">;
+}
+interface DeviceMotionVector { x: number | null; y: number | null; z: number | null }
+interface DeviceMotionRate { alpha: number | null; beta: number | null; gamma: number | null }
+declare class DeviceOrientationEvent {
+    constructor(type: string, init?: Partial<DeviceMotionRate> & { absolute?: boolean });
+    readonly type: string;
+    /** Degrees around z, 0 to 360 from an arbitrary start. */
+    readonly alpha: number | null;
+    /** Degrees around x, -180 to 180: positive with the far edge raised. */
+    readonly beta: number | null;
+    /** Degrees around y, -90 to 90: positive with the left edge raised. */
+    readonly gamma: number | null;
+    readonly absolute: boolean;
+    static requestPermission(): Promise<"granted" | "denied">;
 }
 
 interface Gamepad {
@@ -890,7 +941,7 @@ declare namespace MGFX {
         label?: string;
         layout?: GPUPipelineLayout | "auto";
         vertex: ShaderStage & { buffers?: object[] };
-        fragment?: ShaderStage & { targets: { format: string; blend?: object; writeMask?: number }[] };
+        fragment?: ShaderStage & { targets: ({ format: string; blend?: object; writeMask?: number } | null)[] };
         primitive?: { topology?: string; frontFace?: string; cullMode?: string; stripIndexFormat?: string };
         depthStencil?: object;
         multisample?: { count?: number; mask?: number; alphaToCoverageEnabled?: boolean };
@@ -913,7 +964,19 @@ declare const GPUBufferUsage: Record<"MAP_READ" | "MAP_WRITE" | "COPY_SRC" | "CO
     | "VERTEX" | "UNIFORM" | "STORAGE" | "INDIRECT" | "QUERY_RESOLVE", number>;
 declare const GPUTextureUsage: Record<"COPY_SRC" | "COPY_DST" | "TEXTURE_BINDING" | "STORAGE_BINDING" | "RENDER_ATTACHMENT", number>;
 declare const GPUColorWrite: Record<"RED" | "GREEN" | "BLUE" | "ALPHA" | "ALL", number>;
-type GPUShaderModule = MGFX.GPUHandle<"shaderModule">;
+type GPUCompilationMessageType = "error" | "warning" | "info";
+interface GPUCompilationMessage {
+    readonly message: string;
+    readonly type: GPUCompilationMessageType;
+    readonly lineNum: number;
+    readonly linePos: number;
+    readonly offset: number;
+    readonly length: number;
+}
+interface GPUCompilationInfo { readonly messages: readonly GPUCompilationMessage[] }
+interface GPUShaderModule extends MGFX.GPUHandle<"shaderModule"> {
+    getCompilationInfo(): Promise<GPUCompilationInfo>;
+}
 type GPUTextureView = MGFX.GPUHandle<"textureView">;
 type GPUBindGroupLayout = MGFX.GPUHandle<"bindGroupLayout">;
 type GPUPipelineLayout = MGFX.GPUHandle<"pipelineLayout">;
@@ -928,7 +991,10 @@ interface GPU {
 interface GPUAdapter {
     readonly features: Set<string>;
     readonly limits: Record<string, number>;
-    requestDevice(descriptor?: object): Promise<GPUDevice>;
+    requestDevice(descriptor?: {
+        label?: string; requiredFeatures?: Iterable<string>; requiredLimits?: Record<string, number>;
+        defaultQueue?: { label?: string };
+    }): Promise<GPUDevice>;
 }
 interface GPUCanvasContext {
     readonly canvas: MGFX.Surface;
@@ -936,10 +1002,20 @@ interface GPUCanvasContext {
     getCurrentTexture(): GPUTexture;
     getPreferredFormat(): string;
 }
+type GPUErrorFilter = "validation" | "out-of-memory" | "internal";
+declare abstract class GPUError {
+    readonly message: string;
+    protected constructor(message: string);
+}
+declare class GPUValidationError extends GPUError { constructor(message: string) }
+declare class GPUOutOfMemoryError extends GPUError { constructor(message: string) }
+declare class GPUInternalError extends GPUError { constructor(message: string) }
 interface GPUDevice {
     readonly queue: GPUQueue;
     readonly limits: Record<string, number>;
     readonly features: Set<string>;
+    pushErrorScope(filter: GPUErrorFilter): void;
+    popErrorScope(): Promise<GPUError | null>;
     createShaderModule(descriptor: { code: string; label?: string }): GPUShaderModule;
     createRenderPipeline(descriptor: MGFX.RenderPipeline): GPURenderPipeline;
     createRenderPipelineAsync(descriptor: MGFX.RenderPipeline): Promise<GPURenderPipeline>;
@@ -978,8 +1054,16 @@ interface GPUQueue {
     writeTexture(dest: MGFX.TextureCopy, data: ArrayBuffer | ArrayBufferView, layout: MGFX.DataLayout, size: MGFX.Extent): void;
     copyExternalImageToTexture(source: object, dest: MGFX.TextureCopy, size: MGFX.Extent): void;
 }
+interface GPURenderPassColorAttachment {
+    view: GPUTextureView;
+    depthSlice?: number;
+    resolveTarget?: GPUTextureView;
+    clearValue?: number[] | { r: number; g: number; b: number; a: number };
+    loadOp?: "clear" | "load";
+    storeOp?: "store" | "discard";
+}
 interface GPUCommandEncoder {
-    beginRenderPass(descriptor: { colorAttachments: object[]; depthStencilAttachment?: object; label?: string }): GPURenderPassEncoder;
+    beginRenderPass(descriptor: { colorAttachments: (GPURenderPassColorAttachment | null)[]; depthStencilAttachment?: object; label?: string }): GPURenderPassEncoder;
     beginComputePass(descriptor?: object): GPUComputePassEncoder;
     copyTextureToTexture(source: MGFX.TextureCopy, dest: MGFX.TextureCopy, size: MGFX.Extent): void;
     copyTextureToBuffer(source: MGFX.TextureCopy, dest: MGFX.DataLayout & { buffer: GPUBuffer }, size: MGFX.Extent): void;
@@ -1005,6 +1089,18 @@ interface GPUComputePassEncoder {
     dispatchWorkgroups(x: number, y?: number, z?: number): void;
     end(): void;
 }
+/** A static Gaussian cloud for a single-sample, color-only WebGPU pass. */
+declare class GaussianSplatRenderer {
+    /** PLY or .splat bytes, or 14 floats per splat (xyz, standard deviations, wxyz, RGBA). */
+    constructor(data: ArrayBuffer | Float32Array, format?: string, sort?: "auto" | "cpu" | "gpu");
+    readonly sortMode: "cpu" | "gpu" | undefined;
+    readonly count: number;
+    /** Column-major matrix, depth 0..1, viewport in pixels. Submit between views. */
+    draw(pass: GPURenderPassEncoder, modelToClip: Float32Array, width: number, height: number,
+         scale?: number, opacity?: number): void;
+    destroy(): void;
+}
+
 declare function createOffscreen3DTexture(width: number, height: number, options?: {
     format?: string; sampleCount?: number; depth?: boolean;
 }): Offscreen3DTexture | null;

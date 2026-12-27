@@ -61,6 +61,9 @@ class JsContext;
 class BeatClock;
 class WidgetContext;
 
+// Older XCFrameworks support only one active widget binding per process.
+#define MGFX_HAS_CONTEXT_LOCAL_WIDGETS 1
+
 // Forward declaration for friend function (must match MGFX_API declaration in mgfx_widget.h)
 MGFX_API void registerWidgetBindings(JsContext& js, WidgetContext& ctx);
 
@@ -118,6 +121,8 @@ public:
     // Module loading
     bool loadModule(const std::string& path);
     bool loadModule(const std::filesystem::path& path);
+    /// Files read or requested by the most recent module load, including missing imports.
+    const std::vector<std::filesystem::path>& moduleFiles() const;
 
     // Script execution (for inline scripts, REPL, etc.)
     bool executeScript(const std::string& code, const std::string& filename = "<script>");

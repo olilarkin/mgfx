@@ -11,12 +11,19 @@ no browser or Node around them, and the API is a subset of a browser's.
 ## Running Scripts
 
 ```bash
-mgfx run path/to/script.js --watch    # reloads when the file is saved
+mgfx run path/to/script.js --live     # keep parameter values and mgfx.state() data
+mgfx run path/to/script.js --watch    # start fresh on entry edits
 mgfx run path/to/script.js --headless --frames 10 --screenshot out.png    # check it without a window
 ```
 
 Press `Cmd+R` (Mac) or `Ctrl+R` to reload by hand. In an MGFX checkout, `make cli` builds the
 executable as `build/cli/mgfx`.
+
+When `features.liveReload` is available, `--live` also follows loaded imports. It preserves
+`mgfx.param()` values by name. Store simulation data in a named object such as
+`const sim = mgfx.state("sim", () => ({positions: new Float32Array(512)}))`. Mutate the
+returned data in place. A reload copies plain data and typed arrays into a fresh JS context,
+so rebuild native resources and callbacks. Change the key to reset the simulation.
 
 The same scripts run in C++ apps through `mgfx::JsContext` (`mgfx/mgfx_js.h`, with
 `MGFX_ENABLE_JS=ON`) and in the browser runtime (`make web-serve`).
@@ -164,6 +171,28 @@ MGFX additions (absent in browsers, so feature-test them):
 | `'gamepadaxismove'` event | `{ gamepadIndex, axis (0-3, -1 for triggers), name, value, gamepad }` |
 | `navigator.attachVirtualGamepad(name, type)` | Software pad for testing: `setButton('a', true)`, `setAxis('leftx', -1)`, `setTouch(down, x, y)`, `detach()`; null until controller support has started (after the first frame) |
 | `navigator.addGamepadMappings(text)` | SDL_GameControllerDB lines |
+
+## Device Motion
+
+The tilt and motion of the computer or phone itself, with the browser's events:
+
+```javascript
+let slope = [0, 0];
+window.addEventListener('devicemotion', (e) => {
+    const g = e.accelerationIncludingGravity;     // m/s²; null without a sensor
+    if (g) slope = [-g.x / 9.8, g.y / 9.8];       // downhill in canvas axes (y down)
+});
+window.addEventListener('deviceorientation', (e) => console.log(e.beta, e.gamma)); // degrees
+```
+
+- Works on Apple silicon MacBooks that have the sensor (undocumented by Apple; no root needed), iOS, Android, Windows devices with sensors, and in the browser runtime. Elsewhere one event arrives with null values, as in browsers.
+- Axes: x right, y up the screen, z out of it. On a laptop they belong to the keyboard: y points towards the hinge and z out of the keys. Flat and still reads (0, 0, 9.8).
+- `e.acceleration` leaves gravity out; `e.rotationRate` is in degrees per second (alpha around x, beta around y, gamma around z); `alpha` of the orientation starts from an arbitrary heading.
+- At most one event of each kind per frame. The sensors run only while there is a listener, and never when rendering with `--video` or `mgfx render`.
+- `DeviceMotionEvent.requestPermission()` resolves to `'granted'` natively. In Safari on iOS it asks at the next tap, so call it once when the script starts.
+- The axes stay with the device when a phone turns its picture. `screen.orientation.angle` (0, 90, 180, 270) says how far.
+- To test without a sensor: `window.dispatchEvent(new DeviceMotionEvent('devicemotion', {accelerationIncludingGravity: {x: 2, y: 0, z: 9.6}}))`.
+- p5.js sketches (`--p5`) do not receive these events through p5's own `deviceMoved()`.
 
 ## Multi-Window API
 

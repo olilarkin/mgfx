@@ -38,6 +38,8 @@ int main() {
 For WebGPU rendering, use `setRenderCallback()`, which passes a
 `WGPURenderPassEncoder`. `createWindow()` opens more windows.
 
+See [Gaussian splatting](gaussian-splat.md) for rendering 3DGS models in C++ or JavaScript.
+
 ### Plugin Integration
 
 ```cpp
@@ -250,6 +252,7 @@ The MGFX API is organized into the following modules:
 ### Event System
 - **Unified Event type** - Consistent handling across all input types
 - **Input devices** - Mouse, keyboard, touch, pen/tablet, gamepad
+- **Motion sensors** - Acceleration, rotation rate and tilt of a MacBook, phone or tablet (`mgfx_motion.h`, or `devicemotion` in scripts)
 - **Window events** - Resize, focus, close, display scale changes
 
 ### Native Integration
