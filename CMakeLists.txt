@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(mygraphics-examples VERSION 0.0.4 LANGUAGES C CXX)
+project(mygraphics-examples VERSION 0.0.5 LANGUAGES C CXX)
 
 # Detect visionOS (CMAKE_SYSTEM_NAME is "visionOS" when building for Vision Pro)
 if(CMAKE_SYSTEM_NAME STREQUAL "visionOS")
@@ -824,7 +824,7 @@ if(MGFX_ENABLE_JS)
     include(cmake/FetchLabSound.cmake)
     mgfx_add_labsound()
     target_sources(mgfx PRIVATE src/js/mgfx_js_webaudio.cpp)
-    target_link_libraries(mgfx PRIVATE LabSound)
+    target_link_libraries(mgfx PRIVATE LabSoundResonance LabSound)
     target_compile_definitions(mgfx PRIVATE MGFX_HAS_LABSOUND)
   elseif(EMSCRIPTEN)
     target_sources(mgfx PRIVATE src/js/mgfx_js_webaudio_web.cpp)  # the browser's Web Audio
