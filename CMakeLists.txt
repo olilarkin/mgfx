@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(mygraphics-examples VERSION 0.0.5 LANGUAGES C CXX)
+project(mygraphics-examples VERSION 0.0.6 LANGUAGES C CXX)
 
 # Detect visionOS (CMAKE_SYSTEM_NAME is "visionOS" when building for Vision Pro)
 if(CMAKE_SYSTEM_NAME STREQUAL "visionOS")
@@ -1280,6 +1280,10 @@ if(EMSCRIPTEN AND MGFX_ENABLE_JS)
     OUTPUT_NAME "mgfx"
     RUNTIME_OUTPUT_DIRECTORY "${MGFX_WEB_OUTPUT_DIR}"
   )
+
+  include(cmake/ResonanceAudioWeb.cmake)
+  mgfx_add_resonance_audio_web("${MGFX_WEB_OUTPUT_DIR}")
+  add_dependencies(mgfx_web mgfx_resonance_audio_web)
 
   # Stage the project again when the bundled sketches change
   file(GLOB_RECURSE MGFX_WEB_SKETCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/build/web-sketches/*.js")
